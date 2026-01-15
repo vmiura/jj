@@ -74,6 +74,11 @@ pub struct WorkspaceAddArgs {
     /// How to handle sparse patterns when creating a new workspace.
     #[arg(long, value_enum, default_value_t = SparseInheritance::Copy)]
     sparse_patterns: SparseInheritance,
+
+    /// If set, allows adding an existing destination path as a new workspace,
+    /// provided that .jj is not initialized in the destination.
+    #[arg(long)]
+    adopt: bool,
 }
 
 #[instrument(skip_all)]
@@ -85,7 +90,13 @@ pub fn cmd_workspace_add(
     let old_workspace_command = command.workspace_helper(ui)?;
     let destination_path = command.cwd().join(&args.destination);
     if destination_path.exists() {
-        return Err(user_error("Workspace already exists"));
+        if !args.adopt {
+            return Err(user_error("Workspace already exists"));
+        }
+        let jj_path = destination_path.join(".jj");
+        if jj_path.exists() {
+            fs::remove_dir_all(&jj_path).context(&jj_path)?;
+        }
     } else {
         fs::create_dir(&destination_path).context(&destination_path)?;
     }
@@ -191,12 +202,31 @@ pub fn cmd_workspace_add(
     let new_wc_commit = tx.repo_mut().new_commit(parent_ids, tree.id()).write()?;
 
     tx.edit(&new_wc_commit)?;
-    tx.finish(
-        ui,
-        format!(
+
+    if args.adopt {
+        let mut tx = tx.into_inner();
+        tx.repo_mut().rebase_descendants()?;
+        let repo = tx.commit(format!(
             "create initial working-copy commit in workspace {name}",
             name = workspace_name.as_symbol()
-        ),
-    )?;
+        ))?;
+        let (mut locked_ws, _wc_commit) =
+            new_workspace_command.unchecked_start_working_copy_mutation()?;
+        locked_ws.locked_wc().recover(&new_wc_commit)?;
+        locked_ws.finish(repo.op_id().clone())?;
+        writeln!(
+            ui.status(),
+            "Created initial working-copy commit in workspace {}",
+            workspace_name.as_symbol()
+        )?;
+    } else {
+        tx.finish(
+            ui,
+            format!(
+                "create initial working-copy commit in workspace {name}",
+                name = workspace_name.as_symbol()
+            ),
+        )?;
+    }
     Ok(())
 }

@@ -73,6 +73,90 @@ fn test_workspaces_add_second_workspace() {
     ");
 }
 
+/// Test adopting an existing directory as a workspace
+#[test]
+fn test_workspaces_add_adopt() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    let main_dir = test_env.work_dir("main");
+    let secondary_dir = test_env.work_dir("secondary");
+
+    main_dir.write_file("file", "contents");
+    main_dir.run_jj(["commit", "-m", "initial"]).success();
+
+    // Create a directory with existing files
+    secondary_dir.write_file("file", "modified contents");
+
+    // Adopt the directory
+    let output = main_dir.run_jj([
+        "workspace",
+        "add",
+        "--adopt",
+        "--name",
+        "second",
+        "../secondary",
+    ]);
+    insta::assert_snapshot!(output.normalize_backslash(), @r#"
+    ------- stderr -------
+    Created workspace in "../secondary"
+    Created initial working-copy commit in workspace second
+    [EOF]
+    "#);
+
+    // Check status in secondary
+    let output = secondary_dir.run_jj(["status"]);
+    insta::assert_snapshot!(output, @r"
+    Working copy changes:
+    M file
+    Working copy  (@) : pmmvwywv f9443144 (no description set)
+    Parent commit (@-): qpvuntsm 7b22a8cb initial
+    [EOF]
+    ");
+}
+
+/// Test adopting a directory that already has a .jj directory
+#[test]
+fn test_workspaces_add_adopt_existing_jj() {
+    let test_env = TestEnvironment::default();
+    test_env.run_jj_in(".", ["git", "init", "main"]).success();
+    let main_dir = test_env.work_dir("main");
+    let secondary_dir = test_env.work_dir("secondary");
+
+    main_dir.write_file("file", "contents");
+    main_dir.run_jj(["commit", "-m", "initial"]).success();
+
+    // Create a fake .jj directory in secondary
+    std::fs::create_dir(secondary_dir.root()).unwrap();
+    let jj_dir = secondary_dir.root().join(".jj");
+    std::fs::create_dir(&jj_dir).unwrap();
+
+    // Adopt the directory
+    let output = main_dir.run_jj([
+        "workspace",
+        "add",
+        "--adopt",
+        "--name",
+        "second",
+        "../secondary",
+    ]);
+    insta::assert_snapshot!(output.normalize_backslash(), @r#"
+    ------- stderr -------
+    Created workspace in "../secondary"
+    Created initial working-copy commit in workspace second
+    [EOF]
+    "#);
+
+    // Check status in secondary
+    let output = secondary_dir.run_jj(["status"]);
+    insta::assert_snapshot!(output, @r"
+    Working copy changes:
+    D file
+    Working copy  (@) : pmmvwywv 26855f42 (no description set)
+    Parent commit (@-): qpvuntsm 7b22a8cb initial
+    [EOF]
+    ");
+}
+
 /// Test how sparse patterns are inherited
 #[test]
 fn test_workspaces_sparse_patterns() {
